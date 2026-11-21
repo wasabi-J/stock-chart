@@ -1562,8 +1562,22 @@ st.caption("逆張り＝大底8・天井7・天井8単独で🟡／大底9以上
 # ★iPhoneのSafariはWebページからのバイブ・自動の音を許さないので、閉じるまで消えないモーダルで知らせる。
 # ★同じセッション中は1回だけ出す（ボタン操作のたびの再表示を防ぐ）。
 #   対象＝逆張り保有の天井8以上・大底9以上（買い増し用）／モメンタム保有のMA200割れ。
-def _held_alert_body(first_items, held_items):
-    # ★Streamlitは1回の表示でモーダルを1つしか開けないので、◎初点灯と保有シグナルを1つにまとめる
+# === 🌋 VIX30到達（2026-11-21追加）===
+# ★旧「🔥確定演出」の赤枠（銘柄ごとに1枠）は、VIX30超えの日に件数が多すぎて画面が埋まったので廃止した。
+#   代わりにVIX30到達だけを起動時ポップアップで1回知らせる。銘柄はいつものバケットで見る（行に🔥タグが付く）。
+_vix_now = get_vix_level()
+_vix30 = (_vix_now is not None and _vix_now >= 30)
+_vix_items = []
+if _vix30:
+    _n9_tradable = sum(1 for _lb, _tk, _bs, _ts in scan
+                       if _bs >= 9 and _tk not in NON_TRADABLE and _tk not in EXCLUDED_TICKERS)
+    _vix_items.append(f"🌋 **VIX {_vix_now:.1f}＝30到達**なのだ。VIX30弾の局面なのだ"
+                      f"（大底9以上は{_n9_tradable}銘柄）。下の大底バケットで、`🔥VIX30/高ボラ` のタグの銘柄から見るのだ")
+
+def _held_alert_body(first_items, held_items, vix_items=()):
+    # ★Streamlitは1回の表示でモーダルを1つしか開けないので、VIX30・◎初点灯・保有シグナルを1つにまとめる
+    for _m in vix_items:
+        st.markdown(_m)
     if first_items:
         st.markdown("##### ◎ 初点灯")
         for _m in first_items:
@@ -1575,14 +1589,19 @@ def _held_alert_body(first_items, held_items):
     st.caption("相談はClaudeへ。右上の×で閉じると、この起動中はもう出ないのだ")
 
 _dialog_deco = getattr(st, "dialog", None) or getattr(st, "experimental_dialog", None)
-if (_held_alerts or _first_alerts) and not st.session_state.get("held_alert_shown"):
+if (_held_alerts or _first_alerts or _vix_items) and not st.session_state.get("held_alert_shown"):
     st.session_state["held_alert_shown"] = True
-    _ttl = "🚨 ◎初点灯・保有銘柄のシグナルなのだ" if _first_alerts else "🚨 保有銘柄にシグナルが出ているのだ"
+    if _vix_items:
+        _ttl = "🌋 VIX30到達なのだ"
+    elif _first_alerts:
+        _ttl = "🚨 ◎初点灯・保有銘柄のシグナルなのだ"
+    else:
+        _ttl = "🚨 保有銘柄にシグナルが出ているのだ"
     if _dialog_deco is not None:
-        _dialog_deco(_ttl)(_held_alert_body)(_first_alerts, _held_alerts)
+        _dialog_deco(_ttl)(_held_alert_body)(_first_alerts, _held_alerts, _vix_items)
     else:
         # 古いStreamlitでモーダルが使えない時の保険
-        st.error(f"**{_ttl}**\n\n" + "\n\n".join(_first_alerts + _held_alerts))
+        st.error(f"**{_ttl}**\n\n" + "\n\n".join(_vix_items + _first_alerts + _held_alerts))
 
 # === 最上段：大底スコア別バケット表示（2026-08-18に全面統合）===
 # 背景：母集団238銘柄では凪でも点灯が画面を埋め、VIX30の暴落時は数十件になって破綻する。
@@ -1606,12 +1625,8 @@ _FONT_CSS = """<style>
 .mom-ev{color:#ffd040;}
 </style>"""
 
-_vix_now = get_vix_level()
-_vix30 = (_vix_now is not None and _vix_now >= 30)
-
 # --- バケットへの振り分け ---
-# 🔥確定演出（大底8＋VIX30＋高ボラの両方）は最上段の別枠に出し、バケットからは除外＝二重表示を防ぐ
-_kakutei = []
+# ★2026-11-21：🔥確定演出（VIX30＋高ボラ）の別枠を廃止し、全部バケットに入れる。行に🔥タグを付けて区別する
 _buckets = {10: [], 9: [], 8: []}
 _excluded_lit = []
 for _lb, _tk, _bs, _ts in scan:
@@ -1628,9 +1643,6 @@ for _lb, _tk, _bs, _ts in scan:
             "held": _tk in HELD_TICKERS, "info": _info}
     if _tk in EXCLUDED_TICKERS:
         _excluded_lit.append(_row)
-        continue
-    if len(_conds) >= 2:
-        _kakutei.append(_row)
         continue
     _buckets[10 if _bs >= 10 else _bs].append(_row)
 
@@ -1658,28 +1670,18 @@ def _render_row(r):
         tags += " `🚨企業アクション`" if CORPORATE_ACTIONS[r["tk"]].startswith("🚨") else " `⚠️企業アクション`"
     if r["tk"] in _first_set:
         tags += " `◎初点灯`"
-    if r["conds"]:
+    if len(r["conds"]) >= 2:
+        tags += f" `🔥{'/'.join(r['conds'])}`"   # 旧🔥確定演出（大底8＋VIX30＋高ボラ）。別枠は廃止して行内タグに
+    elif r["conds"]:
         tags += f" `⭐{'/'.join(r['conds'])}`"
     return f"- **{r['short']}**　週足 {ws}　月足 {tr}　ボラ {av}{tags}"
-
-# --- 🔥確定演出（常時最上段・別枠）---
-if _kakutei:
-    _parts = [_FONT_CSS]
-    for r in _bucket_sort(_kakutei):
-        hm = '<span class="held-tag">保有</span>' if r["held"] else ""
-        _parts.append(f'<div class="kakutei-box"><div class="kakutei-ttl">🔥 確定演出：{hm}{r["short"]}（大底{r["bs"]}）</div>'
-            f'<div class="kakutei-bdy">VIX30＋高ボラが揃った → 歴史的暴落の底。'
-            f'<span class="kakutei-ev">検証EV+45%(暗号資産+84%)</span>。損切りライン決めて即行動を検討！</div></div>')
-    st.markdown("".join(_parts), unsafe_allow_html=True)
-    st.toast("🔥 確定演出！買い場確定！", icon="🔥")
-    st.caption("※確定演出の銘柄は下のバケットからは除外して表示しているのだ（二重表示を防ぐため）")
 
 # --- スコア別バケット ---
 _n10, _n9, _n8 = len(_buckets[10]), len(_buckets[9]), len(_buckets[8])
 _vix_txt = f"VIX {_vix_now:.1f}" if _vix_now is not None else "VIX -"
 st.markdown(f"<div style='font-size:0.82em;font-weight:700;margin:4px 0;'>🚨 大底スコア別バケット（{_vix_txt}／{len(scan)}銘柄スキャン済み）</div>", unsafe_allow_html=True)
 
-if _n10 + _n9 + _n8 + len(_kakutei) == 0:
+if _n10 + _n9 + _n8 == 0:
     st.success("✅ 本日の点灯なし（大底8以上ゼロ）。凪の日は出番なしで正常運転なのだ")
 else:
     # 💎大底10（満点）＝展開。※満点は大底9より-11ptなので「深いほど良い」ではない点に注意
