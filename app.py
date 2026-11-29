@@ -1179,6 +1179,55 @@ def bear_div_status(ticker):
     except Exception:
         return None
 
+# === 月足MACDの向き（2026-11-29追加・★表示のみ）===
+# MSTRの再入場の判断材料（有料アナリストの条件「月足MACDのラインが再び上向くまで見送り」）。
+# ★大底・天井・週足・C3などシステムの判定には一切使わない。
+MACD_DIR_TICKERS = {"MSTR", "BTC-USD", "COIN"}
+
+@st.cache_data(ttl=21600)
+def monthly_macd_status(ticker):
+    """月足MACD（12,26,9・終値ベース）のMACDラインの向き。
+    ★計算はチャートのMACDと同じ（ewm(span=…)の既定設定）。月足は全期間の日足から作る。
+    ★向きは【完成した月だけ】で判定する。日本時間の今月の行は進行中なので「参考（月中）」として別に返す。
+    戻り値: dict / None（取得失敗）
+      dir＝"up"/"down"/"flat"（最新の完成月 vs その前の月）
+      turn_up＝前の完成月が下向きで、最新の完成月が上向き（＝上向き転換）
+      last_m・last_v＝最新の完成月とそのMACDライン／prev_v＝その前の月の値
+      live_v＝進行中の月の値（なければNone）"""
+    try:
+        d = load_data(ticker, "max")
+        if d is None:
+            return None
+        m = d["close"].resample("ME").last().dropna()
+        if len(m) < 40:
+            return None
+        macd = m.ewm(span=12).mean() - m.ewm(span=26).mean()
+        live_v = None
+        if m.index[-1].to_period("M") == pd.Timestamp(datetime.now(JST).date()).to_period("M"):
+            live_v = float(macd.iloc[-1])
+            macd = macd.iloc[:-1]          # 進行中の月は判定に使わない
+        if len(macd) < 3:
+            return None
+        v0, v1, v2 = float(macd.iloc[-3]), float(macd.iloc[-2]), float(macd.iloc[-1])
+        dir_ = "up" if v2 > v1 else ("down" if v2 < v1 else "flat")
+        return {"dir": dir_, "turn_up": bool(v1 < v0 and v2 > v1),
+                "last_m": macd.index[-1], "last_v": v2, "prev_v": v1, "live_v": live_v}
+    except Exception:
+        return None
+
+def _fmt_macd_line(tk, ms):
+    """月足MACDの表示用の1行"""
+    if ms is None:
+        return f"月足MACD（{tk}）：⚠️取得失敗"
+    arrow = {"up": "📈上向き", "down": "📉下向き", "flat": "➡️横ばい"}[ms["dir"]]
+    txt = (f"月足MACD：**{arrow}**（{ms['last_m'].strftime('%Y-%m')}完成月 {ms['last_v']:,.2f} ／ 前月 {ms['prev_v']:,.2f}）")
+    if ms["turn_up"]:
+        txt = "🟢**月足MACD上向き転換**　" + txt
+    if ms["live_v"] is not None:
+        _ld = "上" if ms["live_v"] > ms["last_v"] else "下"
+        txt += f"　参考（月中）：{ms['live_v']:,.2f}（完成月より{_ld}）"
+    return txt
+
 def divergence_signals(df):
     """月足・日足の強気ダイバージェンスを判定。★2026-09-18：引数をticker→dfに変えた
     （momentum_signalと同じく"max"の二重ダウンロードを廃止するため）。
@@ -1574,9 +1623,19 @@ if _vix30:
     _vix_items.append(f"🌋 **VIX {_vix_now:.1f}＝30到達**なのだ。VIX30弾の局面なのだ"
                       f"（大底9以上は{_n9_tradable}銘柄）。下の大底バケットで、`🔥VIX30/高ボラ` のタグの銘柄から見るのだ")
 
-def _held_alert_body(first_items, held_items, vix_items=()):
-    # ★Streamlitは1回の表示でモーダルを1つしか開けないので、VIX30・◎初点灯・保有シグナルを1つにまとめる
+# === 🟢 月足MACD上向き転換（2026-11-29追加・表示のみ）===
+_macd_items = []
+for _mtk in sorted(MACD_DIR_TICKERS):
+    _mms = monthly_macd_status(_mtk)
+    if _mms is not None and _mms["turn_up"]:
+        _macd_items.append(f"🟢 **{_mtk}**：**月足MACD上向き転換**なのだ（{_mms['last_m'].strftime('%Y-%m')}の完成月で上向きに変わった）。"
+                           "再入場の判断材料なのだ（表示のみ・システムの判定には使わない）")
+
+def _held_alert_body(first_items, held_items, vix_items=(), macd_items=()):
+    # ★Streamlitは1回の表示でモーダルを1つしか開けないので、VIX30・◎初点灯・保有シグナル・月足MACDを1つにまとめる
     for _m in vix_items:
+        st.markdown(_m)
+    for _m in macd_items:
         st.markdown(_m)
     if first_items:
         st.markdown("##### ◎ 初点灯")
@@ -1589,19 +1648,21 @@ def _held_alert_body(first_items, held_items, vix_items=()):
     st.caption("相談はClaudeへ。右上の×で閉じると、この起動中はもう出ないのだ")
 
 _dialog_deco = getattr(st, "dialog", None) or getattr(st, "experimental_dialog", None)
-if (_held_alerts or _first_alerts or _vix_items) and not st.session_state.get("held_alert_shown"):
+if (_held_alerts or _first_alerts or _vix_items or _macd_items) and not st.session_state.get("held_alert_shown"):
     st.session_state["held_alert_shown"] = True
     if _vix_items:
         _ttl = "🌋 VIX30到達なのだ"
     elif _first_alerts:
         _ttl = "🚨 ◎初点灯・保有銘柄のシグナルなのだ"
-    else:
+    elif _held_alerts:
         _ttl = "🚨 保有銘柄にシグナルが出ているのだ"
+    else:
+        _ttl = "🟢 月足MACD上向き転換なのだ"
     if _dialog_deco is not None:
-        _dialog_deco(_ttl)(_held_alert_body)(_first_alerts, _held_alerts, _vix_items)
+        _dialog_deco(_ttl)(_held_alert_body)(_first_alerts, _held_alerts, _vix_items, _macd_items)
     else:
         # 古いStreamlitでモーダルが使えない時の保険
-        st.error(f"**{_ttl}**\n\n" + "\n\n".join(_vix_items + _first_alerts + _held_alerts))
+        st.error(f"**{_ttl}**\n\n" + "\n\n".join(_vix_items + _macd_items + _first_alerts + _held_alerts))
 
 # === 最上段：大底スコア別バケット表示（2026-08-18に全面統合）===
 # 背景：母集団238銘柄では凪でも点灯が画面を埋め、VIX30の暴落時は数十件になって破綻する。
@@ -2038,6 +2099,15 @@ c2.metric("日足RSI / 週足RSI", f"{float(latest['rsi']):.1f} / {float(latest[
 c3.metric("大底スコア", f"{bottom_score}/10")
 c4.metric("天井スコア", f"{top_score}/9")
 
+# === 月足MACDの向き（2026-11-29追加・MSTR/BTC-USD/COINのみ・表示のみ）===
+_macd_ms = monthly_macd_status(ticker) if ticker in MACD_DIR_TICKERS else None
+if ticker in MACD_DIR_TICKERS:
+    _mline = _fmt_macd_line(ticker, _macd_ms)
+    if _macd_ms is not None and _macd_ms["turn_up"]:
+        st.success(_mline + "　※表示のみ・システムの判定には使わないのだ")
+    else:
+        st.caption("📊 " + _mline + "　※表示のみ・システムの判定には使わないのだ")
+
 # === PER・PBR表示 ===
 # ★「赤字」と「取得失敗」を必ず区別する（2026-08-18のyfinance障害で両者が同じ表示になり混乱した）。
 # 赤字ならPBRは必ず併記されるはずなので、PBRまで空なら赤字ではなく取得失敗と判定できる。
@@ -2366,7 +2436,7 @@ PER: {_per_txt} ｜ PBR: {_pbr_txt}
 月足トレンド: {_trend_txt}
 月足弱気ダイバ: {'あり' if _bear else ('取得失敗' if (_bear is None and _c3_role is not None) else ('対象外' if _c3_role is None else 'なし'))}
 C3（天井8以上＋月足弱気ダイバ）: {'対象外（暗号資産系・ETF・指数）' if _c3_role is None else (('成立' if _c3 else '不成立') + ('（日本株は表示のみ）' if _c3_role == 'display' else ''))}
-ダイバージェンス: 月足={'あり(勝率79%)' if _div['monthly'] else 'なし'} / 日足={'あり(勝率74%)' if _div['daily'] else 'なし'}
+{(_fmt_macd_line(ticker, _macd_ms).replace('**', '') + chr(10)) if ticker in MACD_DIR_TICKERS else ''}ダイバージェンス: 月足={'あり(勝率79%)' if _div['monthly'] else 'なし'} / 日足={'あり(勝率74%)' if _div['daily'] else 'なし'}
 モメンタム: {_mom_txt}
 ここぞ判定: {_kokozo}
 VIX: {f'{_vix_now:.1f}' if _vix_now is not None else '取得不可'}
