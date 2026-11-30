@@ -6,6 +6,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from pandas.tseries.offsets import BDay
 from datetime import datetime, timezone, timedelta
+import time
 
 # Streamlit CloudのサーバーはUTCで動くため、表示は必ずJSTへ明示変換する
 JST = timezone(timedelta(hours=9))
@@ -656,7 +657,7 @@ def completed_bars_for_swing(df, tf):
 # ★cache_resourceにしたのは、cache_dataだと呼ぶたびに201銘柄分を丸ごとコピーして逆に重くなるため。
 #   引数のepochは朝6:15／夕方15:45の区切り（_data_epoch）で、区切りをまたぐと自動で取り直す。
 # ★一括取得に失敗した銘柄は、load_data側で従来どおり1銘柄ずつ取りに行く（保険）。
-@st.cache_resource(max_entries=3)
+@st.cache_resource(max_entries=4)
 def _bulk_download(tickers, period, epoch):
     out = {}
     try:
@@ -678,6 +679,27 @@ def _bulk_download(tickers, period, epoch):
             continue
     return out
 
+# === 全期間データの一括先取り（2026-12-01追加・起動を軽くするため）===
+# ★起動時に全期間データ（max）が要るのは、◎初点灯の検証4（大底9以上の銘柄すべて）・C3の月足弱気ダイバ
+#   （保有の米国個別株）・月足MACD（MSTR/BTC-USD/COIN）。旧実装はこれを1銘柄ずつ順番に取っていたので、
+#   大底9以上が多い日（VIX30の局面）ほど起動が数分に伸びていた。ここで1回の一括取得にまとめる。
+# ★取ってくるデータは1銘柄ずつ取った時と同じ（auto_adjust=True）＝判定は変わらない。取れなかった銘柄は従来どおり単独で取る。
+@st.cache_resource
+def _max_store():
+    return {}
+
+def _prefetch_max(tickers):
+    ep = _data_epoch(datetime.now(JST))
+    store = _max_store()
+    need = tuple(sorted(t for t in tickers if (t, ep) not in store))
+    if not need:
+        return
+    raw = _bulk_download(need, "max", ep)
+    for t, d in raw.items():
+        store[(t, ep)] = d
+    for k in [k for k in store if k[1] != ep]:   # 古い区切りのデータは捨てる
+        store.pop(k, None)
+
 @st.cache_data(ttl=21600)
 def load_data(ticker, period="5y"):
     df = None
@@ -685,6 +707,11 @@ def load_data(ticker, period="5y"):
         _b = _bulk_download(_ALL_TICKER_TUPLE, "5y", _data_epoch(datetime.now(JST)))
         if ticker in _b:
             df = _b[ticker].copy()
+    if period == "max":
+        # ★2026-12-01：起動時に一括で先取りした全期間データがあれば使う（_prefetch_max）
+        _pm = _max_store().get((ticker, _data_epoch(datetime.now(JST))))
+        if _pm is not None:
+            df = _pm.copy()
     if df is None or df.empty:
         df = yf.download(ticker, period=period, auto_adjust=True, progress=False)
     return _prepare_indicators(df)
@@ -1492,8 +1519,19 @@ with st.expander("📖 運用ルール（必ず確認）"):
 **銘柄の保有/監視の移動**: 売買したらClaudeに相談ついでに伝えてコードを直してもらう運用。
 """)
 
+_t0 = time.perf_counter()
 with st.spinner("登録銘柄をスキャン中（朝6:15と夕方15:45の後の初回だけ時間がかかるのだ）..."):
     scan, scan_meta = scan_all()
+_t_scan = time.perf_counter() - _t0
+
+# 全期間データが要る銘柄をまとめて先取りする（◎初点灯・C3・月足MACD）
+_t1 = time.perf_counter()
+with st.spinner("全期間データをまとめて取得中..."):
+    _prefetch_max({_tk for _lb, _tk, _bs, _ts in scan
+                   if _bs >= 9 and _tk not in NON_TRADABLE and _tk not in EXCLUDED_TICKERS}
+                  | {_tk for _tk in HELD_TICKERS if c3_role(_tk) is not None}
+                  | MACD_DIR_TICKERS)
+_t_pref = time.perf_counter() - _t1
 
 # === データの鮮度表示（2026-08-18追加）===
 # 目的は「ズレを埋めること」ではなく【ズレていることが分かる状態にすること】。
@@ -1663,6 +1701,10 @@ if (_held_alerts or _first_alerts or _vix_items or _macd_items) and not st.sessi
     else:
         # 古いStreamlitでモーダルが使えない時の保険
         st.error(f"**{_ttl}**\n\n" + "\n\n".join(_vix_items + _macd_items + _first_alerts + _held_alerts))
+
+# === ⏱ 起動の内訳（2026-12-01追加）＝どこで時間がかかっているかを見えるようにする ===
+st.caption(f"⏱ 起動の内訳：スキャン {_t_scan:.1f}秒／全期間データ {_t_pref:.1f}秒／保有・初点灯の判定 {time.perf_counter() - _t1 - _t_pref:.1f}秒"
+           "（キャッシュが効いている時はほぼ0秒なのだ）")
 
 # === 最上段：大底スコア別バケット表示（2026-08-18に全面統合）===
 # 背景：母集団238銘柄では凪でも点灯が画面を埋め、VIX30の暴落時は数十件になって破綻する。
