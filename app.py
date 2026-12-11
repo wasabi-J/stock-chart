@@ -1471,15 +1471,15 @@ def bucket_row_info(ticker):
         return {"ws": None, "trend": None, "avol": None, "highvol": False}
 
 def _fmt_ws(ws):
-    """週足スコアを帯の意味つきで文字列化（<5💧足切り／7-8🎯やや良い／9⚠️満点警戒）"""
+    """週足スコアを帯の意味つきで文字列化（<5💧足切り／9⚠️満点警戒）。
+    ★2026-12-11：7-8の🎯は廃止（先手好機の決定・案C）。7-8は資金配分も買い方も変わらないので印は付けない。
+      💧と⚠️は判断に使う印なので残す。"""
     if ws is None:
         return "-"
     if ws < 5:
         return f"{ws}💧"
     if ws >= 9:
         return f"{ws}⚠️"
-    if ws >= 7:
-        return f"{ws}🎯"
     return str(ws)
 
 st.title("📈 大底・天井スコア")
@@ -2441,10 +2441,8 @@ with st.expander("📄 コピー用サマリー（Claude相談用・タップで
         _wtxt = f"{w_score}/10 💧足切り"
     elif w_score >= 9:
         _wtxt = f"{w_score}/10 ⚠️満点警戒"
-    elif w_score >= 7:
-        _wtxt = f"{w_score}/10 🎯やや良い"
     else:
-        _wtxt = f"{w_score}/10"
+        _wtxt = f"{w_score}/10"   # 7-8の🎯は2026-12-11に廃止（印なし）
 
     _trend_txt = {"up": "上昇(up)", "down": "下降(down)", "range": "レンジ(range)"}.get(trend, "対象外(暗号資産・高ボラ)")
     _mom_txt = {"buy": "🚀買い", "sell": "📉売り"}.get(_mom, "なし")
