@@ -7,6 +7,7 @@ from plotly.subplots import make_subplots
 from pandas.tseries.offsets import BDay
 from datetime import datetime, timezone, timedelta
 import time
+from numpy.lib.stride_tricks import sliding_window_view
 
 # Streamlit CloudのサーバーはUTCで動くため、表示は必ずJSTへ明示変換する
 JST = timezone(timedelta(hours=9))
@@ -761,16 +762,16 @@ def _prepare_indicators(df):
     df["roll_low"] = df["close"].rolling(252, min_periods=1).min()
     df["drawdown_pct"] = (df["close"] - df["roll_high"]) / df["roll_high"] * 100
     df["rally_pct"] = (df["close"] - df["roll_low"]) / df["roll_low"] * 100
-    closes = df["close"].values
-    n = len(closes)
-    d_high = [0]*n; d_low = [0]*n
-    for i in range(n):
-        s = max(0, i-252)
-        win = closes[s:i+1]
-        d_high[i] = (len(win)-1) - int(win.argmax())
-        d_low[i] = (len(win)-1) - int(win.argmin())
-    df["days_from_high"] = d_high
-    df["days_from_low"] = d_low
+    # ★2026-12-11：「高値／安値からの経過日数」を1日ずつのループから、まとめて計算する書き方に変えた（起動の高速化）。
+    #   定義は旧ループと同じ＝直近253本（当日を含む）の窓で、最高値／最安値を【最初に】付けた日からの経過本数。
+    #   先頭に±無限大を252本足して窓の長さを揃える（足した分は最高値・最安値に選ばれない）。
+    #   旧ループと全日付で一致することを実装時に検算済み。
+    closes = df["close"].values.astype(float)
+    _W = 252
+    _hi = sliding_window_view(np.concatenate([np.full(_W, -np.inf), closes]), _W + 1)
+    _lo = sliding_window_view(np.concatenate([np.full(_W, np.inf), closes]), _W + 1)
+    df["days_from_high"] = (_W - _hi.argmax(axis=1)).astype(int)
+    df["days_from_low"] = (_W - _lo.argmin(axis=1)).astype(int)
     df["ma200_dev"] = (df["close"] - df["sma200"]) / df["sma200"] * 100
     if "volume" in df.columns:
         df["turnover_ma20"] = (df["close"] * df["volume"]).rolling(20).mean()
@@ -1349,6 +1350,29 @@ def _bottom_score_series(d):
           + (d["ma200_dev"] <= -20).astype(int))
     return sc
 
+def _cluster_bottom_fast(d, thr=9, gap=10):
+    """_cluster_signals(d, kind="bottom", thr, gap) と同じ結果を返す高速版（2026-12-11追加・検証4の回数用）。
+    ★スコアは_bottom_score_series（calc_bottom_scoreと同じ10条件をまとめて計算）を使う。
+    ★先頭260本は数えない・10営業日以内の連続は1回・代表日は山の中で終値が最も安い日（同値なら早い日）・
+      山の中の最高スコア、まで旧関数と同じ。全銘柄・全日付で旧関数と一致することを実装時に検算済み。"""
+    sc = _bottom_score_series(d).values
+    closes = d["close"].values
+    idx = [i for i in range(260, len(d)) if sc[i] >= thr]
+    if not idx:
+        return []
+    out = []
+    cur = [idx[0]]
+    for i in idx[1:] + [None]:
+        if i is not None and i - cur[-1] <= gap:
+            cur.append(i)
+            continue
+        best = min(cur, key=lambda j: closes[j])
+        out.append((d.index[best], float(closes[best]), int(max(sc[j] for j in cur))))
+        if i is not None:
+            cur = [i]
+    out.sort(key=lambda x: x[0])
+    return out
+
 def _first_bottom9_cluster(d, thr=9, gap=10):
     """全期間で最初の大底9以上の山を返す（_cluster_signalsの1つ目と同じ結果）。
     戻り値: (代表日, 代表価格, 山の中の最高スコア) / None"""
@@ -1411,7 +1435,7 @@ def count_bottom9_full(ticker):
         d = load_data(ticker, "max")
         if d is None:
             return None
-        cl = _cluster_signals(d, kind="bottom", thr=9)
+        cl = _cluster_bottom_fast(d, thr=9)   # ★2026-12-11：_cluster_signalsと同じ結果をまとめ計算で出す版に置き換え
         return {"n": len(cl),
                 "first": cl[0][0] if cl else None,
                 "last": cl[-1][0] if cl else None,
