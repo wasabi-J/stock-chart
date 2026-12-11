@@ -505,7 +505,7 @@ MOMENTUM_HELD = {
 
 # ★★★ RSI方式＝Wilder方式に統一（2026-08-22切替・株式部屋の決定）★★★
 # 旧実装は単純移動平均方式（Cutler's RSI, rolling(14).mean()）だったが、Colabのバックテスト
-# （237取引・EV+30%・大底9の買いライン・週足<5の足切り・7-8最良帯）は全てWilder方式の上で
+# （237取引・EV+30%・大底9の買いライン・週足<5の足切り・7-8やや良い）は全てWilder方式の上で
 # 校正されている。つまりアプリの「大底9」はバックテストの「大底9」と別物を表示していた。
 # SMA方式は14本の窓から古い足が抜けた瞬間に値が跳ねるため安値圏の極値に届きやすく、
 # 検証していない「ギリギリの点灯」を余分に拾っていた可能性が高い（限界的な点灯＝最も弱い打席）。
@@ -863,7 +863,8 @@ def calc_top_score(r):
     return sum(1 for _,ok,_ in checks if ok), checks
 
 def calc_weekly_bottom_score(df):
-    """週足バーで大底10条件を計算（検証2026-07-03：週足<5は足切り・7-8は資金厚めの材料・9は満点警戒）。
+    """週足バーで大底10条件を計算（検証2026-07-03：週足<5は足切り・7-8はやや良い（資金配分は変えない）・9は満点警戒）。
+    ★2026-12-10：命中率室の点検（S&P500・4,894取引）で7-8はEV46.9%と少し良いが2020年代は現行ルール全体より悪く、資金を厚くする根拠にはしないと決定。
     完成した週足バーのみ使用（進行中の週は除外＝ルックアヘッド防止）。上位足チェックは月足RSI≤30。
     ★RSIはWilder方式（2026-08-22統一）。
     戻り値: (週足スコア, 週足フル判定可能か)"""
@@ -1470,7 +1471,7 @@ def bucket_row_info(ticker):
         return {"ws": None, "trend": None, "avol": None, "highvol": False}
 
 def _fmt_ws(ws):
-    """週足スコアを帯の意味つきで文字列化（<5💧足切り／7-8🎯最良帯／9⚠️満点警戒）"""
+    """週足スコアを帯の意味つきで文字列化（<5💧足切り／7-8🎯やや良い／9⚠️満点警戒）"""
     if ws is None:
         return "-"
     if ws < 5:
@@ -2169,7 +2170,7 @@ st.caption(f"📐 PER {_per_txt}　｜　PBR {_pbr_txt}　※現在値のスナ�
 
 if w_score is not None:
     if w_score >= 5:
-        st.caption(f"📅 週足スコア {w_score}/10（日足={bottom_score}）｜7-8=資金厚めの材料・9は満点警戒。日足シグナルの確認バッジ")
+        st.caption(f"📅 週足スコア {w_score}/10（日足={bottom_score}）｜7-8=やや良い（資金配分は変えない）・9は満点警戒。日足シグナルの確認バッジ")
     else:
         st.caption(f"💧 週足スコア {w_score}/10（日足={bottom_score}）｜週足<5=浅い底で見送り寄り")
 _to, _liq, _tsym = check_liquidity(df, ticker)
@@ -2441,7 +2442,7 @@ with st.expander("📄 コピー用サマリー（Claude相談用・タップで
     elif w_score >= 9:
         _wtxt = f"{w_score}/10 ⚠️満点警戒"
     elif w_score >= 7:
-        _wtxt = f"{w_score}/10 🎯最良帯"
+        _wtxt = f"{w_score}/10 🎯やや良い"
     else:
         _wtxt = f"{w_score}/10"
 
